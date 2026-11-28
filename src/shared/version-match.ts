@@ -5,6 +5,22 @@
  * the same numeric version (0.9.5 > 0.9.5-rc1). Pre-release labels compare with numeric ordering (rc10 > rc2).
  */
 export function compareVersions(a: string, b: string): number {
+  // Fork builds append `+fN` (N = fork build of that upstream version). Compare
+  // without it first; when the rest is equal, the higher fork build wins and a
+  // version with no build counts as build 0.
+  const [aCore, aBuild = ''] = a.split('+')
+  const [bCore, bBuild = ''] = b.split('+')
+  const core = compareCore(aCore, bCore)
+  if (core !== 0) return core
+  return forkBuild(aBuild) - forkBuild(bBuild)
+}
+
+function forkBuild(build: string): number {
+  const m = build.match(/^f(\d+)$/)
+  return m ? Number(m[1]) : 0
+}
+
+function compareCore(a: string, b: string): number {
   const [aMain, aPre = ''] = a.split('-')
   const [bMain, bPre = ''] = b.split('-')
   const aSegs = aMain.split('.').map(Number)
@@ -27,7 +43,10 @@ export function versionMatches(entry: string, current: string): boolean {
   const m = entry.match(/^(<=|>=|<|>|=)?(.+)$/)
   if (!m) return false
   const op = m[1] ?? '='
-  const cmp = compareVersions(current, m[2].trim())
+  const target = m[2].trim()
+  // A rule written for an upstream version (no `+`) also covers the fork builds of it.
+  const subject = target.includes('+') ? current : current.split('+')[0]
+  const cmp = compareVersions(subject, target)
   if (op === '=') return cmp === 0
   if (op === '<') return cmp < 0
   if (op === '<=') return cmp <= 0

@@ -1,0 +1,163 @@
+name: Fork release
+
+# Rebuilds every official Scalpel release with this fork's changes on top and
+# publishes it here, so fork installs receive the same updates as the official
+# app. Release tag: fork-<upstream tag>-f<N> (no '+', so download URLs stay
+# plain), app version <upstream version>+f<N>.
+# - schedule: builds the newest upstream release once (f1) when it is new.
+# - push to fork/main: rebuilds the newest upstream release as the next fN.
+# - manual run: optional upstream tag; "rebuild" forces the next fN.
+# The fork's changes are the diff from where fork/main meets upstream main to
+# fork/main, without .github, applied to the exact upstream release tag.
+# The release copies upstream's pre-release flag, so each update channel
+# (stable, beta, experimental) gets what the official channel gets.
+
+on:
+  schedule:
+    - cron: '23 */2 * * *'
+  push:
+    branches: [fork/main]
+    paths-ignore: ['.github/**']
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Upstream release tag (empty = newest)'
+        required: false
+        default: ''
+      rebuild:
+        description: 'Build again as the next fN even if this tag is already built'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: scalpelpoe/scalpel
+
+jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      tag: ${{ steps.plan.outputs.tag }}
+      n: ${{ steps.plan.outputs.n }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          REBUILD: ${{ inputs.rebuild }}
+          EVENT: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG:-}" ]; then
+            line=$(gh api "repos/$UPSTREAM/releases/tags/$INPUT_TAG" --jq '"\(.tag_name) \(.prerelease)"')
+          else
+            line=$(gh api "repos/$UPSTREAM/releases?per_page=20" --jq '[.[] | select(.draft | not) | select(any(.assets[]; .name == "manifest.json"))][0] | "\(.tag_name) \(.prerelease)"')
+          fi
+          tag=${line% *}
+          pre=${line#* }
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Unexpected upstream tag: $tag"; exit 1
+          fi
+          last=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[].tag_name' \
+            | sed -n "s/^fork-${tag//./\\.}-f\([0-9]\+\)$/\1/p" | sort -n | tail -1)
+          last=${last:-0}
+          build=true
+          if [ "$last" -gt 0 ] && [ "$EVENT" != "push" ] && [ "${REBUILD:-false}" != "true" ]; then
+            build=false
+          fi
+          n=$((last + 1))
+          echo "Upstream $tag (prerelease $pre), last fork build f$last, build=$build, next f$n"
+          {
+            echo "build=$build"; echo "tag=$tag"; echo "n=$n"; echo "prerelease=$pre"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    # Pinned like upstream: windows-2022 has the toolchain node-gyp needs.
+    runs-on: windows-2022
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      N: ${{ needs.plan.outputs.n }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Always the fork line: the pushed commit, else fork/main.
+          ref: ${{ github.event_name == 'push' && github.sha || 'fork/main' }}
+          fetch-depth: 0
+
+      - name: Apply the fork's changes to the upstream release
+        id: src
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          fork_sha=$(git rev-parse HEAD)
+          git fetch --no-tags "https://github.com/$UPSTREAM.git" \
+            "+refs/heads/main:refs/remotes/upstream/main" "+refs/tags/$TAG:refs/tags/$TAG"
+          base=$(git merge-base "$fork_sha" upstream/main)
+          git diff --binary "$base" "$fork_sha" -- . ':(exclude).github' > "$RUNNER_TEMP/fork.patch"
+          echo "Fork changes: $(git diff --stat "$base" "$fork_sha" -- . ':(exclude).github' | tail -1)"
+          git checkout --detach "$TAG"
+          git apply --3way --index "$RUNNER_TEMP/fork.patch"
+          version="${TAG#v}+f$N"
+          node -e "const f='package.json',p=require('./'+f);p.version=process.argv[1];require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')" "$version"
+          # Point updates and bug reports at the repository that builds this release.
+          grep -q "'__FORK_REPOSITORY__'" src/shared/endpoints.ts
+          sed -i "s#'__FORK_REPOSITORY__'#'$GITHUB_REPOSITORY'#" src/shared/endpoints.ts
+          grep -q "'$GITHUB_REPOSITORY'" src/shared/endpoints.ts
+          echo "fork_sha=$fork_sha" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Python setuptools (needed by node-gyp)
+        run: pip install setuptools
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm run test
+
+      - name: Build
+        run: npm run build
+
+      - name: Pack ASAR
+        run: node scripts/pack-asar.js
+
+      - name: Build installer
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fork-${{ env.TAG }}-f${{ env.N }}
+          target_commitish: ${{ steps.src.outputs.fork_sha }}
+          name: Scalpel ${{ steps.src.outputs.version }} (fork)
+          prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.plan.outputs.prerelease == 'true' && 'false' || 'true' }}
+          body: |
+            Official Scalpel [${{ env.TAG }}](https://github.com/${{ env.UPSTREAM }}/releases/tag/${{ env.TAG }}) with this fork's changes on top (fork/main ${{ steps.src.outputs.fork_sha }}, applied from upstream ${{ steps.src.outputs.base }}).
+            Fork change: plugins can read the loaded filter and move base types through Scalpel's tier-move path (ctx.filter). Updates come from this fork's releases.
+          files: |
+            dist/v${{ steps.src.outputs.version }}/app.asar
+            dist/v${{ steps.src.outputs.version }}/app.asar.unpacked.zip
+            dist/v${{ steps.src.outputs.version }}/manifest.json
+            dist/Scalpel-Setup.exe

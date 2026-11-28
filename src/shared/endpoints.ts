@@ -80,14 +80,22 @@ export const POE_NINJA_EXCHANGE_DETAILS: Record<1 | 2, string> = {
  *  Support Development link in Settings. */
 export const GITHUB_REPO_URL = 'https://github.com/scalpelpoe/scalpel'
 
+/** Fork build: the fork's release workflow replaces this placeholder with the
+ *  repository that builds the release (owner/name), so releases, updates and
+ *  bug reports come from that fork. A build without it keeps upstream. The
+ *  Support Development link above stays on upstream either way. */
+const FORK_REPOSITORY: string = '__FORK_REPOSITORY__'
+export const RELEASE_REPOSITORY = /^[\w.-]+\/[\w.-]+$/.test(FORK_REPOSITORY) ? FORK_REPOSITORY : 'scalpelpoe/scalpel'
+export const RELEASE_REPO_URL = `https://github.com/${RELEASE_REPOSITORY}`
+
 /** GitHub releases page (user-facing, for manual download links in banners) */
-export const GITHUB_RELEASES_PAGE = `${GITHUB_REPO_URL}/releases/latest`
+export const GITHUB_RELEASES_PAGE = `${RELEASE_REPO_URL}/releases/latest`
 
 /** GitHub new-issue page, opened (with a prefilled body) by the bug reporter */
-export const GITHUB_NEW_ISSUE_URL = `${GITHUB_REPO_URL}/issues/new`
+export const GITHUB_NEW_ISSUE_URL = `${RELEASE_REPO_URL}/issues/new`
 
 /** GitHub API for update checks */
-export const GITHUB_RELEASES_API = 'https://api.github.com/repos/scalpelpoe/scalpel/releases/latest'
+export const GITHUB_RELEASES_API = `https://api.github.com/repos/${RELEASE_REPOSITORY}/releases/latest`
 
 /** GitHub for Electron binary downloads (only during full version upgrades) */
 export const ELECTRON_RELEASES = 'https://github.com/electron/electron/releases/download'

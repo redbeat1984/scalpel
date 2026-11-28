@@ -22,6 +22,21 @@ describe('compareVersions', () => {
   it('returns zero for equal versions', () => {
     expect(compareVersions('1.2.3', '1.2.3')).toBe(0)
   })
+
+  it('orders fork builds (+fN) after the same upstream version', () => {
+    expect(compareVersions('1.0.7-rc3+f1', '1.0.7-rc3')).toBeGreaterThan(0)
+    expect(compareVersions('1.0.7-rc3+f2', '1.0.7-rc3+f1')).toBeGreaterThan(0)
+    expect(compareVersions('1.0.7-rc3+f10', '1.0.7-rc3+f2')).toBeGreaterThan(0)
+    expect(compareVersions('1.0.7+f1', '1.0.7')).toBeGreaterThan(0)
+    expect(compareVersions('1.0.7+f1', '1.0.7+f1')).toBe(0)
+  })
+
+  it('lets a newer upstream version beat any fork build of an older one', () => {
+    expect(compareVersions('1.0.7-rc4+f1', '1.0.7-rc3+f9')).toBeGreaterThan(0)
+    expect(compareVersions('1.0.7+f1', '1.0.7-rc3+f9')).toBeGreaterThan(0)
+    expect(compareVersions('1.0.8-rc1+f1', '1.0.7+f3')).toBeGreaterThan(0)
+    expect(compareVersions('1.0.7-rc3+f9', '1.0.7')).toBeLessThan(0)
+  })
 })
 
 describe('versionMatches', () => {
@@ -59,5 +74,14 @@ describe('findBrickedMatch', () => {
 
   it('handles undefined entries', () => {
     expect(findBrickedMatch(undefined, '0.9.5')).toBeNull()
+  })
+
+  it('applies upstream rules to fork builds of the same version', () => {
+    expect(findBrickedMatch(['1.0.7'], '1.0.7+f2')).toBe('1.0.7')
+    expect(findBrickedMatch(['<=1.0.7'], '1.0.7+f1')).toBe('<=1.0.7')
+    expect(findBrickedMatch(['<1.0.7'], '1.0.7+f1')).toBeNull()
+    expect(findBrickedMatch(['1.0.2-rc4', '1.0.2-rc5'], '1.0.7-rc3+f1')).toBeNull()
+    expect(findBrickedMatch(['1.0.7+f1'], '1.0.7+f1')).toBe('1.0.7+f1')
+    expect(findBrickedMatch(['1.0.7+f1'], '1.0.7+f2')).toBeNull()
   })
 })
